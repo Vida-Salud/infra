@@ -10,6 +10,10 @@ x-rabbit: &rabbit
   RABBITMQ_USER: ${RABBITMQ_USER:-vidasalud}
   RABBITMQ_PASS: ${RABBITMQ_PASS:?falta en .env}
 
+x-kafka: &kafka
+  # Clúster de 3 brokers en ec2-kafka (IP privada, no cambia al reiniciar el laboratorio)
+  KAFKA_BOOTSTRAP_SERVERS: 10.0.11.198:9092,10.0.11.198:9093,10.0.11.198:9094
+
 services:
   oracle:
     image: gvenzl/oracle-free:23-slim
@@ -27,6 +31,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 10
+      start_period: 300s   # la primera creación de la base tarda 3 a 5 minutos
     restart: always
 
   appointments:
@@ -40,13 +45,12 @@ services:
       DB_SERVICE: FREEPDB1
       DB_USERNAME: vidasalud
       DB_PASSWORD: ${DB_PASSWORD}
-      <<: [*azure, *rabbit]
+      <<: [*azure, *rabbit, *kafka]
       APPOINTMENTS_URL: http://appointments:8081
       TZ: America/Santiago
-      # RabbitMQ (productor): clúster de 2 nodos en ec2-mq (IP privada, no cambia)
-      # Kafka: todavía no hay ec2-kafka. Con "false" appointments no intenta publicar eventos;
-      # cambiar a "true" y definir KAFKA_BOOTSTRAP_SERVERS cuando el clúster esté desplegado.
-      KAFKA_HABILITADO: "false"
+      # RabbitMQ (productor de comandos): clúster de 2 nodos en ec2-mq (IP privada, no cambia)
+      # Kafka (productor de hechos): appointments.events en ec2-kafka
+      KAFKA_HABILITADO: "true"
     expose:
       - "8081"
     depends_on:
@@ -144,6 +148,85 @@ services:
       start_period: 60s
     restart: always
 
+  report:
+    build:
+      context: ../../ms-vidasalud-report
+      dockerfile: Dockerfile
+    # Sin container_name ni puerto publicado: se consulta a través del BFF y se puede escalar
+    # para ver el balanceo del consumer group (docker compose up -d --scale report=2).
+    environment:
+      DB_HOST: oracle
+      DB_PORT: 1521
+      DB_SERVICE: FREEPDB1
+      DB_USERNAME: vidasalud
+      DB_PASSWORD: ${DB_PASSWORD}
+      <<: [*azure, *kafka]
+      TZ: America/Santiago
+      # Kafka (consumidor): grupo report-kpis sobre appointments.events (DLT: appointments.events.report.DLT)
+      JAVA_TOOL_OPTIONS: "-Xmx256m"
+    expose:
+      - "8094"
+    depends_on:
+      oracle:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8094/actuator/health/liveness"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 60s
+    restart: always
+
+  audit:
+    build:
+      context: ../../ms-vidasalud-audit
+      dockerfile: Dockerfile
+    container_name: vidasalud-audit
+    environment:
+      DB_HOST: oracle
+      DB_PORT: 1521
+      DB_SERVICE: FREEPDB1
+      DB_USERNAME: vidasalud
+      DB_PASSWORD: ${DB_PASSWORD}
+      <<: [*azure, *kafka]
+      TZ: America/Santiago
+      # Kafka: grupo vidasalud-audit (appointments.events -> audit.timeline)
+      #        y grupo vidasalud-audit-timeline (audit.timeline -> Oracle)
+      JAVA_TOOL_OPTIONS: "-Xmx256m"
+    # Sin puerto publicado: se consulta a través del BFF
+    expose:
+      - "8096"
+    depends_on:
+      oracle:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8096/actuator/health/liveness"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 60s
+    restart: always
+
+  kafka-admin:
+    build:
+      context: ../../ms-vidasalud-kafka-admin
+      dockerfile: Dockerfile
+    container_name: vidasalud-kafka-admin
+    environment:
+      <<: [*azure, *kafka]
+      TZ: America/Santiago
+      # Kafka: administra tópicos, configuraciones y grupos del clúster de ec2-kafka
+      JAVA_TOOL_OPTIONS: "-Xmx256m"
+    ports:
+      - "8095:8095"   # se prueba con Postman (JWT con rol Admin)
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8095/actuator/health/liveness"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 60s
+    restart: always
+
   bff:
     build:
       context: ../../ms-vidasalud-bff
@@ -153,6 +236,11 @@ services:
       <<: *azure
       APPOINTMENTS_URL: http://appointments:8081
       CATALOG_URL: http://catalog:8091
+      REPORT_URL: http://report:8094
+      AUDIT_URL: http://audit:8096
+      # Proxies de confianza delante del BFF (el API Gateway). Por defecto 0; se ajusta en .env
+      # después de comprobar qué IP llega a la auditoría.
+      PROXIES_DE_CONFIANZA: ${PROXIES_DE_CONFIANZA:-0}
       CORS_ORIGINS: ${FRONTEND_URL:?falta en .env}
       TZ: America/Santiago
     ports:
