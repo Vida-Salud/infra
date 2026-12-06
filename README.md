@@ -5,25 +5,26 @@ Archivos de despliegue con Docker Compose. Cada carpeta corresponde a una EC2 de
 | Archivo | Dónde se usa | Servicios |
 |---|---|---|
 | `apps/compose.yml` | Local (PC de desarrollo) | Oracle, appointments, notify, Mailpit, catalog, rabbit-admin, report, audit, kafka-admin, bff, frontend |
-| `apps/compose.aws.yml` | **ec2-apps** (AWS) | Los mismos, con API Gateway, HTTPS y RabbitMQ en ec2-mq |
+| `apps/compose.aws.yml` | **ec2-apps** (AWS) | Los mismos, con API Gateway, HTTPS, RabbitMQ en ec2-mq y Kafka en ec2-kafka |
 | `mq/compose.yml` | Local y **ec2-mq** (AWS) | Clúster RabbitMQ de 2 nodos con Management UI |
-| `kafka/compose.yml` | Local (y **ec2-kafka** cuando se despliegue) | Clúster Kafka: 3 Zookeeper, 3 brokers, `kafka-init` (crea los tópicos) y Kafka UI |
+| `kafka/compose.yml` | Local y **ec2-kafka** (AWS) | Clúster Kafka: 3 Zookeeper, 3 brokers, `kafka-init` (crea los tópicos) y Kafka UI |
 
 ## Arquitectura en AWS
 
 ```
 Navegador ──HTTPS──▶ ec2-apps: frontend (443)
-          ──JWT───▶ API Gateway ──▶ ec2-apps: bff (8080) ──▶ appointments / catalog ──▶ Oracle
+          ──JWT───▶ API Gateway ──▶ ec2-apps: bff (8080) ──▶ appointments / catalog / report / audit ──▶ Oracle
                                                                   │
-                                         publica (AMQP, IP privada 5672/5673)
-                                                                  ▼
-                                      ec2-mq: rabbitmq-1 ◀──clúster──▶ rabbitmq-2
-                                                                  │
-                                                consume           ▼
-                                      ec2-apps: notify ──SMTP──▶ Mailpit (bandeja web 8025)
+                         ┌────────────────────────────────────────┴───────────────────────┐
+           publica comandos (AMQP, IP privada 5672/5673)            publica hechos (IP privada 9092-9094)
+                         ▼                                                                ▼
+      ec2-mq: rabbitmq-1 ◀──clúster──▶ rabbitmq-2                 ec2-kafka: kafka-1..3 (+ 3 ZooKeeper)
+                         │                                                                │
+               consume   ▼                                                      consumen  ▼
+      ec2-apps: notify ──SMTP──▶ Mailpit (8025)                    ec2-apps: report (KPIs) y audit (timeline)
 ```
 
-- **ec2-apps** y **ec2-mq** están en la misma VPC y subred; se comunican por **IP privada**, que no cambia al reiniciar el laboratorio.
+- **ec2-apps**, **ec2-mq** y **ec2-kafka** están en la misma VPC y subred; se comunican por **IP privada**, que no cambia al reiniciar el laboratorio.
 - Todos los contenedores usan `restart: always`: al reiniciar una EC2, vuelven a arrancar solos.
 
 ## Estructura esperada
@@ -101,14 +102,15 @@ Para actualizar un solo servicio sin tocar el resto (por ejemplo, después de un
 docker compose -f compose.aws.yml up -d --build --no-deps notify
 ```
 
-`compose.aws.yml` usa `name: vidasalud-deploy` para reutilizar los contenedores existentes. Oracle guarda sus datos en el volumen `oracle_data`: recrear el contenedor no los borra. Los servicios con healthcheck (`appointments`, `catalog`, `notify`, `rabbit-admin`, `bff`) informan `(healthy)` en `docker compose ps`; el BFF espera a appointments y catalog. En AWS, appointments, catalog y Oracle no se publican en el host (solo `expose`): para consultar la base, `docker exec -it vidasalud-oracle sqlplus vidasalud@//localhost/FREEPDB1`.
+`compose.aws.yml` usa `name: vidasalud-deploy` para reutilizar los contenedores existentes. Oracle guarda sus datos en el volumen `oracle_data`: recrear el contenedor no los borra. Los servicios con healthcheck (`oracle`, `appointments`, `catalog`, `notify`, `rabbit-admin`, `report`, `audit`, `kafka-admin`, `bff`) informan `(healthy)` en `docker compose ps`; el BFF espera a appointments y catalog. En AWS, appointments, catalog y Oracle no se publican en el host (solo `expose`): para consultar la base, `docker exec -it vidasalud-oracle sqlplus vidasalud@//localhost/FREEPDB1`.
 
 Los contratos están en `docs/api-v1.md` (HTTP), `docs/mensajes-v1.md` (RabbitMQ) y `docs/eventos-v1.md` (Kafka).
 Las decisiones de diseño de Kafka están en `docs/kafka-diseno.md`.
 
-`compose.aws.yml` todavía no incluye Kafka (no hay ec2-kafka): appointments arranca con `KAFKA_HABILITADO=false`
-y no publica eventos. Para desplegarlo: levantar `infra/kafka` en una EC2 con `KAFKA_HOST` = su IP privada,
-agregar report, audit y kafka-admin a `compose.aws.yml` y definir `KAFKA_BOOTSTRAP_SERVERS` con esa IP.
+`compose.aws.yml` incluye report, audit y kafka-admin, y appointments publica en Kafka (`KAFKA_HABILITADO=true`).
+Las IP privadas de ec2-mq (`RABBITMQ_ADDRESSES`) y ec2-kafka (`KAFKA_BOOTSTRAP_SERVERS`) están fijas en los bloques
+`x-rabbit` y `x-kafka` del archivo: si cambia una EC2, se actualizan ahí. Antes de levantar ec2-apps, ec2-kafka debe
+estar arriba (ver "Clúster Kafka" más abajo, con `KAFKA_HOST` = IP privada de ec2-kafka).
 
 ## Accesos
 
@@ -121,7 +123,7 @@ agregar report, audit y kafka-admin a `compose.aws.yml` y definir `KAFKA_BOOTSTR
 | RabbitMQ nodo 1 | http://localhost:15672 | http://IP-ec2-mq:15672 |
 | RabbitMQ nodo 2 | http://localhost:15673 | http://IP-ec2-mq:15673 |
 | Kafka UI | http://localhost:8080 (usuario y clave de `kafka/.env`) | http://IP-ec2-kafka:8080 |
-| kafka-admin | http://localhost:8095 (solo Admin, por Postman) | — |
+| kafka-admin | http://localhost:8095 (solo Admin, por Postman) | http://IP-ec2-apps:8095 (solo Admin, por Postman) |
 | audit (directo, para pruebas) | http://localhost:8096 | — |
 | Kafka (clientes) | localhost:9092, 9093, 9094 | IP-privada-ec2-kafka:9092, 9093, 9094 |
 
@@ -136,11 +138,12 @@ agregar report, audit y kafka-admin a `compose.aws.yml` y definir `KAFKA_BOOTSTR
 | ec2-apps | 8080 | Internet | BFF (API Gateway) |
 | ec2-apps | 8025 | IP de cada integrante del equipo ("My IP") | Bandeja de Mailpit |
 | ec2-apps | 8093 | IP de cada integrante (opcional) | rabbit-admin con Postman |
+| ec2-apps | 8095 | IP de cada integrante (opcional) | kafka-admin con Postman |
 | ec2-kafka | 9092-9094 | IP privada de ec2-apps | Brokers Kafka (microservicios) |
 | ec2-kafka | 8080 | IP de cada integrante del equipo ("My IP") | Kafka UI |
 | ec2-kafka | 22 | IP del administrador + EC2 Instance Connect | SSH |
 
-appointments (8081), catalog (8091) y Oracle (1521) no tienen regla: ya no se publican en el host.
+appointments (8081), catalog (8091), report (8094), audit (8096) y Oracle (1521) no tienen regla: no se publican en el host.
 
 El SMTP de Mailpit (1025) no se publica: solo lo usa notify por la red interna de Docker.
 

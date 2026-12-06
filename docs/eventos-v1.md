@@ -42,6 +42,23 @@ La fuente de verdad es `infra/kafka/topics.conf`; `kafka-init` la aplica al leva
 porque cualquiera puede inventarla: manda un único valor que determina él, usando `vidasalud.proxies-de-confianza`
 para saber cuántos proxies hay delante (0 en local; 1 en AWS, detrás del API Gateway).
 
+### Headers del record
+
+Además del JSON, cada record lleva sus metadatos como headers (texto UTF-8), para filtrar o rastrear el evento
+en Kafka UI o en un consumidor sin deserializar el value:
+
+| Header | Valor |
+| --- | --- |
+| `eventId` | igual a `eventId` del JSON |
+| `eventType` | igual a `type` del JSON |
+| `eventVersion` | igual a `version` del JSON (`1`) |
+| `correlationId` | `atencion-<atencionId>` |
+| `traceId` | traceId de la petición HTTP; se omite si no hay |
+| `source` | servicio emisor (`ms-vidasalud-appointments`) |
+| `contentType` | `application/json` |
+
+El JSON sigue siendo el contrato: los consumidores actuales no leen los headers.
+
 ## `audit.timeline`
 
 ```json

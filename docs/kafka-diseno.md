@@ -22,11 +22,11 @@ appointments ──(clave atencionId)──▶ appointments.events (3 particione
                                        │                  │
                      grupo report-kpis         grupo vidasalud-audit
                                        ▼                  ▼
-                              ms-vidasalud-report   ms-vidasalud-audit ──(clave eventId)──▶ audit.timeline
-                              (KPIs en Oracle)                                               │
-                                                                        grupo vidasalud-audit-timeline
-                                                                                             ▼
-                                                                              ms-vidasalud-audit (AUD_EVENTO)
+                              ms-vidasalud-report   ms-vidasalud-audit ──(clave atencionId)──▶ audit.timeline
+                              (KPIs en Oracle)                                                  │
+                                                                           grupo vidasalud-audit-timeline
+                                                                                                ▼
+                                                                                 ms-vidasalud-audit (AUD_EVENTO)
 ```
 
 - **3 particiones**: el paralelismo máximo de un grupo; `concurrency: 3` da un hilo por partición. Con dos
@@ -34,9 +34,9 @@ appointments ──(clave atencionId)──▶ appointments.events (3 particione
   (asignador `CooperativeStickyAssignor`: el rebalanceo no detiene a todos los consumidores).
 - **3 réplicas + `min.insync.replicas=2` + `acks=all`**: se puede perder 1 broker sin perder escrituras confirmadas.
 - **`appointments.events` con `delete` y 7 días**: alcanza para reconstruir la reportería ante una falla.
-- **`audit.timeline` con `compact,delete` y 30 días**: la clave es el `eventId`; si una entrada se publica dos veces
-  (reintento), la compactación deja una sola. `delete` evita que el tópico crezca para siempre; el historial
-  permanente vive en Oracle (`AUD_EVENTO`).
+- **`audit.timeline` con `compact,delete` y 30 días**: la clave es el `atencionId`; la compactación conserva la
+  última entrada de cada atención y `delete` evita que el tópico crezca para siempre. El historial completo vive
+  en Oracle (`AUD_EVENTO`, una fila por `eventId`, que además descarta los duplicados).
 - **DLT por consumidor** (`<tópico>.<consumidor>.DLT`): si report falla con un evento, audit no se entera y viceversa.
 - **Grupos distintos para report y audit**: los dos reciben todos los eventos (publish-subscribe). Dentro de un
   grupo, cada partición la lee una sola instancia (balanceo de carga).
