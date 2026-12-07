@@ -160,6 +160,7 @@ El SMTP de Mailpit (1025) no se publica: solo lo usa notify por la red interna d
 - **Kafka UI** (puerto 8080, con usuario y clave de `kafka/.env`): muestra brokers, tópicos, particiones, mensajes, consumer groups, offsets y lag.
 - `auto.create.topics.enable=false`: los tópicos se crean a propósito, con su configuración, y no al primer envío.
 - **Topología** en `kafka/topics.conf` (tópico, particiones, réplicas, retención, `cleanup.policy`). El servicio `kafka-init` la aplica al levantar y es idempotente: `docker compose run --rm kafka-init` la vuelve a aplicar.
+- **Retención**: Kafka guarda los eventos aunque ya se hayan leído y los borra al vencer su retención: **7 días** en `appointments.events`, 30 en `audit.timeline` y 14 en los DLT (`retention.ms` de `topics.conf`). El valor por defecto del broker también es 7 días (`KAFKA_LOG_RETENTION_HOURS: 168`). Qué significa para reprocesar y para un consumidor caído: sección "Retención" de `docs/kafka-diseno.md`.
 - Cada broker tiene un listener **interno** (`kafka-N:29092`, entre brokers, Kafka UI y kafka-init) y uno **externo** (9092, 9093 y 9094, para los microservicios). `KAFKA_HOST` en `kafka/.env` es la dirección que anuncian: `host.docker.internal` en el PC (sirve al IDE y a los contenedores de `apps`; con `localhost` los contenedores no encuentran al broker) y la IP privada de ec2-kafka en AWS.
 - Necesita unos 3 GB de RAM: en AWS, una t2.medium o más.
 

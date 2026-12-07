@@ -33,7 +33,8 @@ appointments ──(clave atencionId)──▶ appointments.events (3 particione
   instancias de report (`docker compose up -d --scale report=2`) Kafka reparte las 3 particiones entre ellas
   (asignador `CooperativeStickyAssignor`: el rebalanceo no detiene a todos los consumidores).
 - **3 réplicas + `min.insync.replicas=2` + `acks=all`**: se puede perder 1 broker sin perder escrituras confirmadas.
-- **`appointments.events` con `delete` y 7 días**: alcanza para reconstruir la reportería ante una falla.
+- **`appointments.events` con `delete` y 7 días**: alcanza para reconstruir la reportería ante una falla
+  (detalle en [Retención](#retención-cuánto-tiempo-guarda-kafka-los-eventos)).
 - **`audit.timeline` con `compact,delete` y 30 días**: la clave es el `atencionId`; la compactación conserva la
   última entrada de cada atención y `delete` evita que el tópico crezca para siempre. El historial completo vive
   en Oracle (`AUD_EVENTO`, una fila por `eventId`, que además descarta los duplicados).
@@ -42,6 +43,46 @@ appointments ──(clave atencionId)──▶ appointments.events (3 particione
   grupo, cada partición la lee una sola instancia (balanceo de carga).
 - **`vidasalud-audit-timeline` separado de `vidasalud-audit`**: permite reprocesar el timeline hacia Oracle
   (reset de offsets) sin volver a leer `appointments.events`.
+
+## Retención: cuánto tiempo guarda Kafka los eventos
+
+En RabbitMQ un mensaje desaparece cuando el consumidor hace ACK. En Kafka no: el evento queda escrito en el log
+del tópico **haya sido leído o no**, y solo se borra cuando vence su retención. Leer un evento no lo borra; cada
+consumer group solo mueve su propio offset.
+
+| Tópico | `retention.ms` | Equivale a | Por qué ese valor |
+| --- | --- | --- | --- |
+| `appointments.events` | `604800000` | 7 días | Ventana para reconstruir los KPIs de report o reprocesar audit después de una falla. Cubre un fin de semana largo con un consumidor caído y sigue siendo barato en disco |
+| `audit.timeline` | `2592000000` | 30 días | Es un tópico intermedio: lo que importa ya está en Oracle. 30 días permite re-poblar `AUD_EVENTO` si se pierde la tabla |
+| `*.DLT` | `1209600000` | 14 días | El doble que el original: un DLT se revisa a mano y hay que dar tiempo para diagnosticar y reprocesar |
+
+**Dónde se configura.** En dos niveles; manda el del tópico:
+
+1. **Tópico**: `retention.ms` en `infra/kafka/topics.conf`, aplicado por `kafka-init` al levantar el clúster.
+   Se ve en Kafka UI → Topics → `appointments.events` → Settings, y se cambia en caliente con
+   `PUT /api/v1/kafka/topics/appointments.events/configs` `{"configs":{"retention.ms":"..."}}` (kafka-admin).
+2. **Broker** (valor por defecto para un tópico creado sin `retention.ms`): `KAFKA_LOG_RETENTION_HOURS: 168`
+   (= 7 días) en `infra/kafka/compose.yml`.
+
+**Cómo borra Kafka.** No borra mensaje por mensaje, sino **segmentos** completos. Cada partición se guarda en
+archivos (segmentos); el segmento activo nunca se borra, y uno cerrado se elimina cuando su mensaje **más nuevo**
+supera la retención. Con `segment.ms=86400000` se cierra un segmento por día, así que un evento puede durar
+entre 7 y 8 días antes de desaparecer (el broker revisa cada 5 minutos, `log.retention.check.interval.ms`).
+
+**Qué significa en la práctica.**
+
+- **Reprocesar** (`reiniciar-offsets.sh` o `POST /consumer-groups/{groupId}/offsets/reset` con `EARLIEST`) llega
+  como máximo a los últimos 7 días de `appointments.events`.
+- **Un grupo nuevo** con `auto-offset-reset: earliest` (report y audit) parte desde el evento más antiguo que
+  todavía exista, es decir, desde hace 7 días.
+- **Si un consumidor está caído más de 7 días**, los eventos que no alcanzó a leer se borran: su offset queda
+  fuera de rango y el consumidor salta al más antiguo disponible. Por eso el lag de `report-kpis` y
+  `vidasalud-audit` se vigila en Kafka UI.
+- **Offsets de los grupos**: Kafka también olvida el offset de un grupo que lleva más de 7 días sin consumidores
+  (`offsets.retention.minutes`, por defecto 10080 = 7 días en Kafka 3.9). Al volver, el grupo arranca según
+  `auto-offset-reset`.
+- **La retención no es respaldo**: los datos permanentes viven en Oracle (proyección de report y `AUD_EVENTO`).
+  Kafka es el medio por el que viajan los hechos, no el lugar donde se guardan para siempre.
 
 ## Infraestructura (`infra/kafka`)
 
