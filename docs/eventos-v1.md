@@ -79,6 +79,29 @@ El JSON sigue siendo el contrato; report y audit leen los headers así:
 }
 ```
 
+### Headers del record
+
+Igual que en `appointments.events`, cada record lleva sus metadatos como headers (texto UTF-8). Los agrega
+ms-vidasalud-audit, que es quien publica en este tópico:
+
+| Header | Valor |
+| --- | --- |
+| `eventId` | igual a `eventId` del JSON |
+| `eventType` | igual a `type` del JSON |
+| `eventVersion` | igual a `version` del JSON (`1`) |
+| `correlationId` | `atencion-<atencionId>` |
+| `traceId` | igual a `traceId` del JSON; se omite si no hay |
+| `source` | servicio emisor (`ms-vidasalud-audit`) |
+| `contentType` | `application/json` |
+
+El grupo `vidasalud-audit-timeline` los lee igual que se leen los de `appointments.events`:
+
+- `traceId` del header va al MDC antes de deserializar; si falta, se usa el del payload.
+- `eventId`, `eventType`, `eventVersion` y `source` se registran en el log de recepción.
+- Si `eventId` o `eventType` del header no coinciden con el payload, la entrada es inválida y va al DLT
+  (`audit.timeline.audit.DLT`) sin reintentos.
+- Un header ausente no se exige: las entradas publicadas antes de existir los headers se procesan igual.
+
 ## Reglas
 
 - **Orden**: la clave de `appointments.events` y de `audit.timeline` es el `atencionId`; todos los eventos de una
