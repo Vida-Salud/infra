@@ -57,7 +57,14 @@ en Kafka UI o en un consumidor sin deserializar el value:
 | `source` | servicio emisor (`ms-vidasalud-appointments`) |
 | `contentType` | `application/json` |
 
-El JSON sigue siendo el contrato: los consumidores actuales no leen los headers.
+El JSON sigue siendo el contrato; report y audit leen los headers así:
+
+- `traceId` del header va al MDC antes de deserializar (un JSON roto también queda trazado); si falta, se usa el
+  del payload.
+- `eventType`, `eventVersion` y `source` se registran en el log de recepción.
+- Si `eventId` o `eventType` del header no coinciden con el payload, el evento es inválido y va al DLT sin
+  reintentos.
+- Un header ausente no se exige: los eventos publicados antes de existir los headers se procesan igual.
 
 ## `audit.timeline`
 
